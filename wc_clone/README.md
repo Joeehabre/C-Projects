@@ -4,9 +4,9 @@ A reimplementation of the Unix `wc` utility in C.
 
 ## Features
 
-- `-l` — count lines
-- `-w` — count words
-- `-c` — count bytes
+- `-l`: count lines
+- `-w`: count words
+- `-c`: count bytes
 - Multiple flags can be combined: `-lw`, `-lwc`
 - Default (no flags): prints all three counts
 - Multiple files: prints per-file counts plus a `total` row
