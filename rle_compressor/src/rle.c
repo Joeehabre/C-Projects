@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <stdint.h>
 #include <string.h>
+#include <sys/stat.h>
 
 static void die(const char *msg) { perror(msg); exit(1); }
 
@@ -18,7 +19,12 @@ static void close_file(FILE *f) {
     if (f != stdin && f != stdout) fclose(f);
 }
 
-/* ── compress ────────────────────────────────────────────────────────── */
+static int same_regular_file(const char *a, const char *b) {
+    if (strcmp(a, "-") == 0 || strcmp(b, "-") == 0) return 0;
+    struct stat sa, sb;
+    if (stat(a, &sa) != 0 || stat(b, &sb) != 0) return 0;
+    return sa.st_dev == sb.st_dev && sa.st_ino == sb.st_ino;
+}
 
 static void compress(FILE *in, FILE *out, long *in_bytes, long *out_bytes) {
     *in_bytes = *out_bytes = 0;
@@ -50,8 +56,6 @@ static void compress(FILE *in, FILE *out, long *in_bytes, long *out_bytes) {
     }
 }
 
-/* ── decompress ──────────────────────────────────────────────────────── */
-
 static void decompress(FILE *in, FILE *out, long *in_bytes, long *out_bytes) {
     *in_bytes = *out_bytes = 0;
 
@@ -75,8 +79,6 @@ static void decompress(FILE *in, FILE *out, long *in_bytes, long *out_bytes) {
     }
 }
 
-/* ── main ────────────────────────────────────────────────────────────── */
-
 static void usage(const char *prog) {
     fprintf(stderr, "usage: %s c|d <input> <output>\n", prog);
     fprintf(stderr, "       Use '-' for stdin/stdout.\n");
@@ -88,8 +90,13 @@ static void usage(const char *prog) {
 }
 
 int main(int argc, char **argv) {
-    if (argc != 4 || (argv[1][0] != 'c' && argv[1][0] != 'd'))
+    if (argc != 4 || (strcmp(argv[1], "c") != 0 && strcmp(argv[1], "d") != 0))
         usage(argv[0]);
+
+    if (same_regular_file(argv[2], argv[3])) {
+        fprintf(stderr, "rle: input and output must not be the same file\n");
+        return 1;
+    }
 
     FILE *in  = open_file(argv[2], "rb");
     FILE *out = open_file(argv[3], "wb");

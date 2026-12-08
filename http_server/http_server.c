@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,8 +12,6 @@
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
-
-/* ── helpers ─────────────────────────────────────────────────────────── */
 
 static int write_all(int fd, const void *buf, size_t n) {
     const char *p = buf;
@@ -72,6 +71,7 @@ static int normalize_path(char *path) {
         } else if (strcmp(start, ".") == 0 || *start == '\0') {
             /* skip */
         } else {
+            if (depth >= 512) return -1;
             segs[depth++] = start;
         }
     }
@@ -85,8 +85,6 @@ static int normalize_path(char *path) {
     if (depth == 0) strcpy(path, "/");
     return 0;
 }
-
-/* ── MIME types ──────────────────────────────────────────────────────── */
 
 static const char *guess_type(const char *path) {
     const char *dot = strrchr(path, '.');
@@ -105,8 +103,6 @@ static const char *guess_type(const char *path) {
     if (!strcmp(dot, ".pdf"))  return "application/pdf";
     return "application/octet-stream";
 }
-
-/* ── response helpers ────────────────────────────────────────────────── */
 
 static void send_response(int fd, int code, const char *status,
                           const char *ctype, const void *body, size_t blen) {
@@ -129,17 +125,15 @@ static void send_error(int fd, int code, const char *status) {
     send_response(fd, code, status, "text/html; charset=utf-8", body, (size_t)n);
 }
 
-/* ── file serving ────────────────────────────────────────────────────── */
-
-static void serve_file(int cfd, const char *fs_path) {
+static int serve_file(int cfd, const char *fs_path, int head_only) {
     int fd = open(fs_path, O_RDONLY);
-    if (fd < 0) { send_error(cfd, 404, "Not Found"); return; }
+    if (fd < 0) { send_error(cfd, 404, "Not Found"); return 404; }
 
     struct stat st;
     if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode)) {
         send_error(cfd, 403, "Forbidden");
         close(fd);
-        return;
+        return 403;
     }
 
     const char *ctype = guess_type(fs_path);
@@ -153,14 +147,15 @@ static void serve_file(int cfd, const char *fs_path) {
         ctype, (size_t)st.st_size);
     write_all(cfd, hdr, (size_t)n);
 
-    char buf[65536];
-    ssize_t r;
-    while ((r = read(fd, buf, sizeof(buf))) > 0)
-        write_all(cfd, buf, (size_t)r);
+    if (!head_only) {
+        char buf[65536];
+        ssize_t r;
+        while ((r = read(fd, buf, sizeof(buf))) > 0)
+            write_all(cfd, buf, (size_t)r);
+    }
     close(fd);
+    return 200;
 }
-
-/* ── request reading ─────────────────────────────────────────────────── */
 
 /* Read until we have the full header section (ends with \r\n\r\n). */
 static ssize_t read_request(int fd, char *buf, size_t cap) {
@@ -177,8 +172,6 @@ static ssize_t read_request(int fd, char *buf, size_t cap) {
     return (ssize_t)total;
 }
 
-/* ── logging ─────────────────────────────────────────────────────────── */
-
 static void log_request(const char *method, const char *path, int code) {
     time_t t = time(NULL);
     struct tm *tm = gmtime(&t);
@@ -186,8 +179,6 @@ static void log_request(const char *method, const char *path, int code) {
     strftime(ts, sizeof(ts), "%Y-%m-%dT%H:%M:%SZ", tm);
     printf("[%s] %s %s -> %d\n", ts, method, path, code);
 }
-
-/* ── client handler ──────────────────────────────────────────────────── */
 
 static void handle_client(int cfd) {
     char req[8192];
@@ -233,11 +224,9 @@ static void handle_client(int cfd) {
         return;
     }
 
-    serve_file(cfd, fs_path);
-    log_request(method, raw_path, 200);
+    int status = serve_file(cfd, fs_path, strcmp(method, "HEAD") == 0);
+    log_request(method, raw_path, status);
 }
-
-/* ── main ────────────────────────────────────────────────────────────── */
 
 int main(int argc, char **argv) {
     if (argc != 2) {
@@ -245,11 +234,16 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    int port = atoi(argv[1]);
-    if (port <= 0 || port > 65535) {
+    char *end = NULL;
+    errno = 0;
+    long parsed_port = strtol(argv[1], &end, 10);
+    if (errno != 0 || !end || *end != '\0' || parsed_port < 1 || parsed_port > 65535) {
         fprintf(stderr, "invalid port: %s\n", argv[1]);
         return 1;
     }
+    int port = (int)parsed_port;
+
+    signal(SIGPIPE, SIG_IGN);
 
     int sfd = socket(AF_INET, SOCK_STREAM, 0);
     if (sfd < 0) { perror("socket"); return 1; }

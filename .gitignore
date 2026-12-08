@@ -22,5 +22,3 @@ http_server/www/
 # OS
 .DS_Store
 
-# Claude Code local artifacts
-.claude/
